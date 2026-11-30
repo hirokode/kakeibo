@@ -969,21 +969,24 @@ function cats(){return (DATA.cats&&DATA.cats.length)?DATA.cats:['外食','軽食
 /* ===== 通信 ===== */
 function setDot(cls,txt){$('dot').className='dot '+cls;$('syncTxt').textContent=txt;}
 
+/* つながらない（fetch 自体が失敗）ときは e.net を立てる。応答が読めない・ok:false はサーバー側の失敗 */
+function netErr(){var e=new Error('つながりません');e.net=true;return e;}
+function readJson(r){
+  return r.json().catch(function(){throw new Error('応答を読めません（'+r.status+'）');})
+    .then(function(j){ if(!j||!j.ok) throw new Error((j&&j.error)||'不明なエラー'); return j.data; });
+}
 function apiGet(params){
   if(!CFG.url||!CFG.token) return Promise.reject(new Error('接続設定が未入力です'));
   var q='token='+encodeURIComponent(CFG.token);
   for(var k in params) q+='&'+encodeURIComponent(k)+'='+encodeURIComponent(params[k]);
-  return fetch(CFG.url+'?'+q,{method:'GET',redirect:'follow'})
-    .then(function(r){return r.json();})
-    .then(function(j){ if(!j.ok) throw new Error(j.error||'不明なエラー'); return j.data; });
+  return fetch(CFG.url+'?'+q,{method:'GET',redirect:'follow'}).then(readJson,function(){throw netErr();});
 }
 function apiPost(body){
   if(!CFG.url||!CFG.token) return Promise.reject(new Error('接続設定が未入力です'));
   body.token=CFG.token;
   return fetch(CFG.url,{method:'POST',redirect:'follow',
       headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body)})
-    .then(function(r){return r.json();})
-    .then(function(j){ if(!j.ok) throw new Error(j.error||'不明なエラー'); return j.data; });
+    .then(readJson,function(){throw netErr();});
 }
 
 function sync(silent){
@@ -992,16 +995,20 @@ function sync(silent){
   var days=(CFG.days===0)?0:(CFG.days||90);
   var params={action:'list'};
   if(days>0){var from=new Date();from.setDate(from.getDate()-days);params.from=dayKey(from);}
+  var t0=0;
   return flush()
-    .then(function(){return apiGet(params);})
+    .then(function(){t0=Date.now();return apiGet(params);})
     .then(function(d){
-      DATA={items:d.items||[],cats:d.categories||[],at:Date.now()};
+      var items=d.items||[];
+      reconcile(items,params.from||'',t0);
+      DATA={items:items,cats:d.categories||[],at:Date.now()};
       ls(K_CACHE,DATA);
       catDraft=null;
-      setDot('','同期済 '+new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}));
       renderAll();
       if(window.PlanApp) window.PlanApp.pull();
-      if(!silent) toast('同期しました（'+DATA.items.length+'件）');
+      /* 取り直しで「届いていなかった」と分かった追加などを送る */
+      if(QUEUE.length) flush(); else showDot();
+      if(!silent) toast(QUEUE.length?unsentMsg():'同期しました（'+DATA.items.length+'件）');
     })
     .catch(function(e){
       setDot('err','同期できません');
@@ -1009,22 +1016,139 @@ function sync(silent){
     });
 }
 
-/* 未送信の操作をまとめて送る */
+/* ===== 未送信の操作 =====
+   操作（update / delete / add）は QUEUE に入れて端末に残し、届くまで送り直す。
+   同期でスプレッドシートから取り直したあとも、まだ届いていない操作は上に重ねて見せる
+   （画面を離れて戻ったときに、承認や振り分けが元に戻らないように）。
+   - 送るのは 1 本ずつ・順番に（同時に何本も送ると GAS が詰まる）
+   - つながらないときは残りを次回に回す。サーバーが断った操作は印を付けて飛ばし、後ろの操作は送る
+   - 手入力の追加は端末内の仮 ID（local_…）で持ち、届いたら本当の ID に置き換える */
+function isLocal(id){return /^local_/.test(String(id||''));}
+function saveQ(){ls(K_QUEUE,QUEUE);}
+function wire(op){var b={};for(var k in op) if(k.charAt(0)!=='_') b[k]=op[k];return b;}
+function applyPatch(it,p){
+  if(p.category!==undefined) it.category=p.category;
+  if(p.use!==undefined) it.use=p.use;
+  if(p.status!==undefined) it.status=p.status;
+  if(p.date!==undefined) it.date=p.date;
+  if(p.time!==undefined) it.time=p.time;
+  if(p.amount!==undefined){
+    if(p.amount===''){it.amount=it.raw;it.edited=false;}
+    else{it.amount=Number(p.amount);it.edited=true;}
+  }
+}
+/* 操作を明細の一覧に重ねる */
+function overlayOp(items,op){
+  var i;
+  if(op.action==='add'){
+    if(!op._item) return;
+    for(i=0;i<items.length;i++) if(items[i].id===op._item.id) return;
+    items.unshift(JSON.parse(JSON.stringify(op._item)));
+  }else if(op.action==='update'){
+    for(i=0;i<items.length;i++) if(items[i].id===op.id){applyPatch(items[i],op);return;}
+  }else if(op.action==='delete'){
+    for(i=items.length-1;i>=0;i--) if(items[i].id===op.id) items.splice(i,1);
+  }
+}
+/* 仮 ID を本当の ID に置き換える（端末の明細・後ろに並んでいる操作） */
+function mapId(lid,id){
+  DATA.items.forEach(function(x){if(x.id===lid)x.id=id;});
+  QUEUE.forEach(function(x){
+    if(x.id===lid) x.id=id;
+    if(x.action==='add'&&x._known&&x._known.indexOf(id)<0) x._known.push(id);
+  });
+  if(editId===lid) editId=id;
+  ls(K_CACHE,DATA);
+}
+/* 送れた操作を控える。取り直しの最中に届いた操作は、取り直した一覧にまだ入っていないことがあるので重ねる */
+var SENT=[];
+function doneOp(op,d){
+  QUEUE=QUEUE.filter(function(x){return x!==op;});
+  if(op.action==='add'){
+    var id=(d&&d.id!=null)?String(d.id):'';
+    if(id){ if(op._item) op._item.id=id; mapId(op._lid,id); }
+    else op=null;   // ID が返らなければ重ねない（次の取り直しの一覧に入っている）
+  }
+  if(op) SENT.push({op:op,at:Date.now()});
+  saveQ();
+}
+/* 届いたか分からない追加が、スプレッドシートに入っているか探す */
+function findAdded(items,op){
+  var a=Number(op.amount),known=op._known||[];
+  for(var i=0;i<items.length;i++){
+    var x=items[i];
+    if(known.indexOf(x.id)>=0||isLocal(x.id)) continue;
+    if(x.date===op.date&&(x.use||x.shop||'')===(op.use||'')&&(Number(x.amount)===a||Number(x.raw)===a)) return x;
+  }
+  return null;
+}
+/* 取り直した一覧と、まだ届いていない操作を突き合わせる */
+function reconcile(items,from,t0){
+  var ids={};items.forEach(function(x){ids[x.id]=true;});
+  QUEUE.slice().forEach(function(op){
+    if(op.action!=='add'||!op._maybe) return;
+    var m=findAdded(items,op);
+    if(m){ QUEUE=QUEUE.filter(function(x){return x!==op;}); mapId(op._lid,m.id); }
+    else op._maybe=false;   // 届いていなかった → 送り直す
+  });
+  var lids={};QUEUE.forEach(function(op){if(op.action==='add') lids[op._lid]=true;});
+  QUEUE=QUEUE.filter(function(op){
+    if(op.action==='add') return true;
+    if(isLocal(op.id)) return !!lids[op.id];                     // 追加が取り消された明細の操作
+    if(ids[op.id]) return true;
+    if(op.action==='delete') return !(op._err||(op._date&&op._date>=from));   // もう消えている
+    return !op._err;                                             // スプレッドシートにない明細の更新（送れない）
+  });
+  saveQ();
+  SENT=SENT.filter(function(s){return s.at>=t0;});
+  SENT.forEach(function(s){overlayOp(items,s.op);});
+  QUEUE.forEach(function(op){overlayOp(items,op);});
+}
+function unsentMsg(){
+  var e='';QUEUE.forEach(function(op){if(op._err) e=op._err;});
+  return '未送信 '+QUEUE.length+'件'+(e?'：'+e:'');
+}
+function showDot(){
+  if(!CFG.url||!CFG.token){setDot('off','未接続');return;}
+  if(QUEUE.length) setDot('err',unsentMsg());
+  else setDot('','保存しました');
+}
+
+var flushing=null,flushAgain=false;
 function flush(){
-  if(!QUEUE.length) return Promise.resolve();
-  var q=QUEUE.slice();
-  return q.reduce(function(chain,op){
-    return chain.then(function(){
-      return apiPost(op).then(function(){
-        QUEUE=QUEUE.filter(function(x){return x!==op;});
-        ls(K_QUEUE,QUEUE);
+  if(flushing){flushAgain=true;return flushing;}
+  if(!QUEUE.length||!CFG.url||!CFG.token) return Promise.resolve();
+  flushing=sendQueue().then(function(){
+    flushing=null;showDot();
+    if(flushAgain){flushAgain=false;return flush();}
+  });
+  return flushing;
+}
+function sendQueue(){
+  var mapped=false;
+  return QUEUE.slice().reduce(function(chain,op){
+    return chain.then(function(stop){
+      if(stop||QUEUE.indexOf(op)<0) return stop;
+      if(op.action!=='add'&&isLocal(op.id)) return false;   // 追加がまだ届いていない明細
+      if(op._maybe) return false;                            // 届いたか分からない追加は、取り直しで確かめてから
+      return apiPost(wire(op)).then(function(d){
+        doneOp(op,d);
+        if(op.action==='add') mapped=true;
+        return false;
+      },function(e){
+        if(op.action==='add') op._maybe=true;
+        if(e&&e.net){saveQ();return true;}                   // つながらない: 残りは次回
+        op._err=e.message||String(e);op._tries=(op._tries||0)+1;saveQ();
+        return false;
       });
     });
-  },Promise.resolve()).catch(function(){ /* 次回に持ち越す */ });
+  },Promise.resolve(false)).then(function(){
+    if(mapped){ if(lctx) renderList(); }
+  });
 }
 function queue(op){
-  QUEUE.push(op);ls(K_QUEUE,QUEUE);
-  flush().then(function(){ if(!QUEUE.length) setDot('','保存しました'); });
+  QUEUE.push(op);saveQ();
+  flush();
 }
 
 /* ===== データ操作（画面を先に更新し、送信は裏で） ===== */
@@ -1035,17 +1159,9 @@ function findItem(id){
 function applyUpdate(id,patch){
   var it=findItem(id);if(!it)return;
   var sy=MAIN().scrollTop;
-  if(patch.category!==undefined) it.category=patch.category;
-  if(patch.use!==undefined) it.use=patch.use;
-  if(patch.status!==undefined) it.status=patch.status;
-  if(patch.date!==undefined) it.date=patch.date;
-  if(patch.time!==undefined) it.time=patch.time;
-  if(patch.amount!==undefined){
-    if(patch.amount===''){it.amount=it.raw;it.edited=false;}
-    else{it.amount=Number(patch.amount);it.edited=true;}
-  }
+  applyPatch(it,patch);
   ls(K_CACHE,DATA);
-  var op={action:'update',id:id};
+  var op={action:'update',id:id,_date:it.date};
   for(var k in patch) op[k]=patch[k];
   queue(op);
   renderAll();
@@ -1249,7 +1365,11 @@ function removeItem(id){
       '「'+(it.use||it.shop||'この明細')+'」'+yen(it.amount)+'円\nスプレッドシートからも消えます。',
       function(){
         DATA.items=DATA.items.filter(function(x){return x.id!==id;});
-        ls(K_CACHE,DATA);queue({action:'delete',id:id});
+        ls(K_CACHE,DATA);
+        if(isLocal(id)){
+          /* まだ届いていない手入力: 追加ごと取り消す */
+          QUEUE=QUEUE.filter(function(op){return op._lid!==id&&op.id!==id;});saveQ();showDot();
+        }else queue({action:'delete',id:id,_date:it.date});
         delete drafts[id];delete adrafts[id];
         renderAll();if(lctx) renderList();toast('削除しました');
       });
@@ -1480,18 +1600,22 @@ $('aSave').addEventListener('click',function(){
   var date=$('aDate').value||dayKey(new Date());
   var now=new Date();
   var tmpId='local_'+Date.now();
-  DATA.items.unshift({
-    id:tmpId,date:date,time:('0'+now.getHours()).slice(-2)+':'+('0'+now.getMinutes()).slice(-2),
+  var time=('0'+now.getHours()).slice(-2)+':'+('0'+now.getMinutes()).slice(-2);
+  var item={
+    id:tmpId,date:date,time:time,
     method:addMethod,shop:use,raw:amt,amount:amt,edited:false,
     category:addCat,payer:addMethod,note:'',status:'承認済',use:use
-  });
+  };
+  /* 届いたか分からなくなったとき、同じ日・金額・名前の既存の明細と取り違えないよう控えておく */
+  var known=DATA.items.filter(function(x){
+    return !isLocal(x.id)&&x.date===date&&(x.use||x.shop||'')===use&&(Number(x.amount)===amt||Number(x.raw)===amt);
+  }).map(function(x){return x.id;});
+  DATA.items.unshift(item);
   ls(K_CACHE,DATA);
   $('aAmt').value='';$('aUse').value='';
   renderAll();toast('保存しました');
-  apiPost({action:'add',date:date,time:('0'+now.getHours()).slice(-2)+':'+('0'+now.getMinutes()).slice(-2),
-           amount:amt,category:addCat,shop:use,use:use,method:addMethod,payer:addMethod})
-    .then(function(d){var it=findItem(tmpId);if(it){it.id=d.id;ls(K_CACHE,DATA);}})
-    .catch(function(e){toast('未送信です：'+e.message);});
+  queue({action:'add',date:date,time:time,amount:amt,category:addCat,shop:use,use:use,method:addMethod,payer:addMethod,
+         _lid:tmpId,_item:JSON.parse(JSON.stringify(item)),_known:known});
 });
 
 /* ===== 明細一覧ポップアップ ===== */

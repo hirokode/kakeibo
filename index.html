@@ -969,35 +969,47 @@ function cats(){return (DATA.cats&&DATA.cats.length)?DATA.cats:['外食','軽食
 /* ===== 通信 ===== */
 function setDot(cls,txt){$('dot').className='dot '+cls;$('syncTxt').textContent=txt;}
 
-/* つながらない（fetch 自体が失敗）ときは e.net を立てる。応答が読めない・ok:false はサーバー側の失敗 */
-function netErr(){var e=new Error('つながりません');e.net=true;return e;}
+/* つながらない（fetch 自体が失敗・時間切れ）ときは e.net を立てる。応答が読めない・ok:false はサーバー側の失敗 */
+function netErr(m){var e=new Error(m||'つながりません');e.net=true;return e;}
 function readJson(r){
   return r.json().catch(function(){throw new Error('応答を読めません（'+r.status+'）');})
     .then(function(j){ if(!j||!j.ok) throw new Error((j&&j.error)||'不明なエラー'); return j.data; });
+}
+/* 応答が返らないまま止まることがある（iOS でアプリを離れたあとなど）ので、時間を切る */
+var NET_TIMEOUT=40000;
+function call(url,opt){
+  var ac=window.AbortController?new AbortController():null;
+  if(ac) opt.signal=ac.signal;
+  return new Promise(function(res,rej){
+    var t=setTimeout(function(){ if(ac) try{ac.abort();}catch(e){} rej(netErr('時間切れ')); },NET_TIMEOUT);
+    fetch(url,opt).then(function(r){return readJson(r);},function(){throw netErr();})
+      .then(function(d){clearTimeout(t);res(d);},function(e){clearTimeout(t);rej(e);});
+  });
 }
 function apiGet(params){
   if(!CFG.url||!CFG.token) return Promise.reject(new Error('接続設定が未入力です'));
   var q='token='+encodeURIComponent(CFG.token);
   for(var k in params) q+='&'+encodeURIComponent(k)+'='+encodeURIComponent(params[k]);
-  return fetch(CFG.url+'?'+q,{method:'GET',redirect:'follow'}).then(readJson,function(){throw netErr();});
+  return call(CFG.url+'?'+q,{method:'GET',redirect:'follow'});
 }
 function apiPost(body){
   if(!CFG.url||!CFG.token) return Promise.reject(new Error('接続設定が未入力です'));
   body.token=CFG.token;
-  return fetch(CFG.url,{method:'POST',redirect:'follow',
-      headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body)})
-    .then(readJson,function(){throw netErr();});
+  return call(CFG.url,{method:'POST',redirect:'follow',
+      headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body)});
 }
 
+/* 取り直しは送信を待たない（未送信の操作は reconcile() で上に重ねる）。
+   溜まった操作を送り終えるまで新しい明細が見えない、ということがないように */
 function sync(silent){
   if(!CFG.url||!CFG.token){setDot('off','未接続');return Promise.resolve();}
   setDot('busy','同期中');
   var days=(CFG.days===0)?0:(CFG.days||90);
   var params={action:'list'};
   if(days>0){var from=new Date();from.setDate(from.getDate()-days);params.from=dayKey(from);}
-  var t0=0;
-  return flush()
-    .then(function(){t0=Date.now();return apiGet(params);})
+  flush();
+  var t0=Date.now();
+  return apiGet(params)
     .then(function(d){
       var items=d.items||[];
       reconcile(items,params.from||'',t0);
@@ -1007,7 +1019,8 @@ function sync(silent){
       renderAll();
       if(window.PlanApp) window.PlanApp.pull();
       /* 取り直しで「届いていなかった」と分かった追加などを送る */
-      if(QUEUE.length) flush(); else showDot();
+      if(QUEUE.length) flush();
+      showDot();
       if(!silent) toast(QUEUE.length?unsentMsg():'同期しました（'+DATA.items.length+'件）');
     })
     .catch(function(e){
@@ -1083,7 +1096,9 @@ function findAdded(items,op){
   return null;
 }
 /* 取り直した一覧と、まだ届いていない操作を突き合わせる */
+var LIST_AT=0;
 function reconcile(items,from,t0){
+  LIST_AT=t0;
   var ids={};items.forEach(function(x){ids[x.id]=true;});
   QUEUE.slice().forEach(function(op){
     if(op.action!=='add'||!op._maybe) return;
@@ -1106,50 +1121,87 @@ function reconcile(items,from,t0){
 }
 function unsentMsg(){
   var e='';QUEUE.forEach(function(op){if(op._err) e=op._err;});
-  return '未送信 '+QUEUE.length+'件'+(e?'：'+e:'');
+  return (flushing?'送信中 ':'未送信 ')+QUEUE.length+'件'+(e?'：'+e:'');
 }
 function showDot(){
   if(!CFG.url||!CFG.token){setDot('off','未接続');return;}
-  if(QUEUE.length) setDot('err',unsentMsg());
-  else setDot('','保存しました');
+  if(!QUEUE.length) setDot('','保存しました');
+  else if(flushing) setDot('busy',unsentMsg());
+  else setDot('err',unsentMsg());
 }
 
-var flushing=null,flushAgain=false;
+/* 送信は同時に 1 本だけ。1 件の応答が 2 分以上返らなければ、その送信は止まったとみなして作り直す */
+var flushing=null,flushAgain=false,flushGen=0,flushBeat=0,inflight=null,retryT=null;
 function flush(){
-  if(flushing){flushAgain=true;return flushing;}
-  if(!QUEUE.length||!CFG.url||!CFG.token) return Promise.resolve();
-  flushing=sendQueue().then(function(){
-    flushing=null;showDot();
-    if(flushAgain){flushAgain=false;return flush();}
+  if(flushing&&Date.now()-flushBeat<120000){flushAgain=true;return flushing;}
+  if(!QUEUE.length||!CFG.url||!CFG.token){flushing=null;return Promise.resolve();}
+  var gen=++flushGen;flushBeat=Date.now();flushAgain=false;inflight=null;
+  var p=sendQueue(gen).then(function(netStop){
+    if(gen!==flushGen) return;
+    flushing=null;inflight=null;showDot();
+    if(netStop){ clearTimeout(retryT); retryT=setTimeout(function(){ if(!document.hidden) flush(); },20000); }
+    else if(flushAgain) return flush();
   });
-  return flushing;
+  flushing=p;showDot();
+  return p;
 }
-function sendQueue(){
+function sendQueue(gen){
   var mapped=false;
   return QUEUE.slice().reduce(function(chain,op){
     return chain.then(function(stop){
-      if(stop||QUEUE.indexOf(op)<0) return stop;
+      if(stop||gen!==flushGen) return true;
+      if(QUEUE.indexOf(op)<0) return false;
       if(op.action!=='add'&&isLocal(op.id)) return false;   // 追加がまだ届いていない明細
       if(op._maybe) return false;                            // 届いたか分からない追加は、取り直しで確かめてから
+      if(op._err&&op._errAt>LIST_AT) return false;            // 断られた操作は、次の取り直しのあとで送り直す
+      flushBeat=Date.now();inflight=op;
       return apiPost(wire(op)).then(function(d){
+        if(inflight===op) inflight=null;
         doneOp(op,d);
         if(op.action==='add') mapped=true;
+        showDot();
         return false;
       },function(e){
+        if(inflight===op) inflight=null;
         if(op.action==='add') op._maybe=true;
-        if(e&&e.net){saveQ();return true;}                   // つながらない: 残りは次回
-        op._err=e.message||String(e);op._tries=(op._tries||0)+1;saveQ();
+        if(e&&e.net){saveQ();return true;}                   // つながらない: 残りはあとで
+        if(op.action!=='add'&&!findItem(op.id)){              // もうない明細への操作は捨てる
+          QUEUE=QUEUE.filter(function(x){return x!==op;});saveQ();return false;
+        }
+        op._err=e.message||String(e);op._errAt=Date.now();op._tries=(op._tries||0)+1;saveQ();
         return false;
       });
     });
-  },Promise.resolve(false)).then(function(){
+  },Promise.resolve(false)).then(function(stop){
     if(mapped){ if(lctx) renderList(); }
+    return stop;
   });
 }
+/* 同じ明細への更新は、まだ送っていなければ 1 つにまとめる（後から入れた値を使う） */
+function lastOpFor(list,id){
+  for(var i=list.length-1;i>=0;i--) if(list[i].id===id||list[i]._lid===id) return list[i];
+  return null;
+}
+function mergeInto(prev,op){
+  for(var k in op) if(k!=='_err'&&k!=='_errAt'&&k!=='_tries'&&k!=='token') prev[k]=op[k];
+  delete prev._err;delete prev._errAt;delete prev._tries;
+}
 function queue(op){
-  QUEUE.push(op);saveQ();
+  var prev=(op.action==='update')?lastOpFor(QUEUE,op.id):null;
+  if(prev&&prev.action==='update'&&prev!==inflight) mergeInto(prev,op);
+  else QUEUE.push(op);
+  saveQ();
   flush();
 }
+/* 前の版で溜まった操作もまとめる */
+(function(){
+  var out=[];
+  QUEUE.forEach(function(op){
+    var prev=(op&&op.action==='update')?lastOpFor(out,op.id):null;
+    if(prev&&prev.action==='update') mergeInto(prev,op); else if(op) out.push(op);
+  });
+  if(out.length!==QUEUE.length){QUEUE=out;saveQ();}
+})();
 
 /* ===== データ操作（画面を先に更新し、送信は裏で） ===== */
 function findItem(id){

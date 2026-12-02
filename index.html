@@ -111,6 +111,7 @@ main > .pane > *{max-width:100%;}
 .item{background:var(--surface);border:1px solid var(--rule);border-radius:12px;padding:12px 13px;margin-bottom:9px;}
 .item .top{display:flex;align-items:center;gap:10px;}
 .item .shop{flex:1;min-width:0;font-size:17px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.item .tm{flex:none;font-size:15px;font-weight:600;color:var(--text);margin-right:-2px;}
 .item .amt{font-size:18px;font-weight:800;flex:none;}
 .item .flag{display:inline-block;margin-top:6px;font-size:12.5px;font-weight:700;color:var(--danger);}
 .dhead{margin:14px 4px 7px;font-size:14px;font-weight:800;color:var(--text);}
@@ -1300,7 +1301,10 @@ function renderHeaderText(){
 
 function itemHtml(it,withChips){
   var h='<div class="item'+(it.status!=='承認済'?' pend':'')+'" data-id="'+esc(it.id)+'">';
-  h+='<div class="top"><span class="shop">'+esc(it.use||it.shop||'(名称なし)')+'</span>';
+  h+='<div class="top">';
+  /* 未承認は時刻を名前の前に（いつの支払いかで何だったか思い出せるように） */
+  if(withChips&&it.time) h+='<span class="tm num">'+esc(String(it.time).slice(0,5))+'</span>';
+  h+='<span class="shop">'+esc(it.use||it.shop||'(名称なし)')+'</span>';
   if(withChips){
     var av=(adrafts[it.id]!==undefined)?adrafts[it.id]:it.amount;
     h+='<input type="number" class="amtin'+(Number(av)!==Number(it.raw)?' chg':'')+
@@ -1309,7 +1313,7 @@ function itemHtml(it,withChips){
     h+='<span class="amt num">'+yen(it.amount)+'</span>';
   }
   h+='</div>';
-  /* 時刻・決済手段・カテゴリの印は出さない（日付は見出しで、カテゴリはボタンの選択状態で分かる）。重複の疑いだけ知らせる */
+  /* 決済手段・カテゴリの印は出さない（日付は見出しで、カテゴリはボタンの選択状態で分かる）。重複の疑いだけ知らせる */
   if(it.note&&it.note.indexOf('★')===0) h+='<span class="flag">重複かもしれません</span>';
   if(withChips){
     var dv=(drafts[it.id]!==undefined)?drafts[it.id]:(it.use||'');

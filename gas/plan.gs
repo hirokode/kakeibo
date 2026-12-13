@@ -18,6 +18,14 @@
  * アプリとのやり取り
  *   GET  ?action=planget&token=…            → { ok:true, data:{ schemaVersion, updatedAt, categories, plans } }（未保存なら data:null）
  *   POST { action:'planset', token, data }  → 3 シートを data の内容で書き直す
+ *
+ * 家計簿の副カテゴリ（例: 交際費 › 旅費・外食・買い物・移動）もここで読み書きする（api.gs を変えずに済むように）
+ *   副カテゴリの一覧 … シート「副カテゴリ」（1 行 = カテゴリ・副カテゴリ。上から順に出す）
+ *   明細ごとの値     … シート「明細」の「副カテゴリ」列（なければ右端に作る）
+ *   GET  ?action=subget&token=…              → { subcats:{ カテゴリ:[副カテゴリ…] }（シートがなければ null）, subs:{ 明細ID: 副カテゴリ } }
+ *   POST { action:'subcats', token, subcats } → 副カテゴリの一覧を書き直す
+ *   POST { action:'update', token, id, sub, … } → 副カテゴリの列を書く。sub だけの更新はここで終わり、
+ *        ほかの項目（カテゴリ・承認など）もあれば、残りは api.gs が処理する
  */
 
 var PLAN_SHEETS = { items: '計画', months: '計画_月', meta: '計画_設定' };
@@ -49,19 +57,23 @@ function planParseExtra_(v, into) {
 }
 var PLAN_META_HEAD = ['キー', '値'];
 
-/** doGet の先頭で呼ぶ。計画以外のリクエストなら null を返す */
+/** doGet の先頭で呼ぶ。計画・副カテゴリ以外のリクエストなら null を返す（api.gs が続きを処理する） */
 function planRouteGet_(e) {
   var p = (e && e.parameter) || {};
-  if (p.action !== 'planget') return null;
-  return planRespond_(p.token, function () { return planGet_(); });
+  if (p.action === 'planget') return planRespond_(p.token, function () { return planGet_(); });
+  if (p.action === 'subget') return planRespond_(p.token, function () { return subGet_(); });
+  return null;
 }
 
-/** doPost の先頭で呼ぶ。計画以外のリクエストなら null を返す */
+/** doPost の先頭で呼ぶ。計画・副カテゴリ以外のリクエストなら null を返す（api.gs が続きを処理する） */
 function planRoutePost_(e) {
   var body;
   try { body = JSON.parse(e.postData.contents); } catch (err) { return null; }
-  if (!body || body.action !== 'planset') return null;
-  return planRespond_(body.token, function () { return planSet_(body.data); });
+  if (!body) return null;
+  if (body.action === 'planset') return planRespond_(body.token, function () { return planSet_(body.data); });
+  if (body.action === 'subcats') return planRespond_(body.token, function () { return subCatsSet_(body.subcats); });
+  if (body.action === 'update' && body.sub !== undefined) return subUpdate_(body);
+  return null;
 }
 
 function planRespond_(token, fn) {
@@ -254,4 +266,111 @@ function planWrite_(sh, head, rows) {
   if (last > 1) sh.getRange(2, 1, last - 1, Math.max(head.length, sh.getLastColumn())).clearContent();
   sh.getRange(1, 1, 1, head.length).setValues([head]);
   if (rows.length) sh.getRange(2, 1, rows.length, head.length).setValues(rows);
+}
+
+/* ===== 家計簿の副カテゴリ ===== */
+var SUB_SHEET = '副カテゴリ';
+var SUB_HEAD = ['カテゴリ', '副カテゴリ'];
+var LEDGER_SHEET = '明細';
+var LEDGER_SUB_COL = '副カテゴリ';
+
+/** 明細の見出しから列番号（1 始まり）を探す。なければ 0 */
+function subHeadCol_(sh, name) {
+  var w = sh.getLastColumn();
+  if (w < 1) return 0;
+  var head = sh.getRange(1, 1, 1, w).getValues()[0];
+  for (var i = 0; i < head.length; i++) if (String(head[i]).trim() === name) return i + 1;
+  return 0;
+}
+
+function subLedger_() {
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(LEDGER_SHEET);
+  if (!sh) throw new Error('シート「' + LEDGER_SHEET + '」がありません');
+  return sh;
+}
+
+function subGet_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var list = ss.getSheetByName(SUB_SHEET);
+  var subcats = null;
+  if (list) {
+    subcats = {};
+    planRows_(list, 2).forEach(function (r) {
+      var c = String(r[0] == null ? '' : r[0]).trim(), s = String(r[1] == null ? '' : r[1]).trim();
+      if (!c) return;
+      if (!subcats[c]) subcats[c] = [];
+      if (s && subcats[c].indexOf(s) < 0) subcats[c].push(s);
+    });
+  }
+  var subs = {};
+  var sh = subLedger_();
+  var idCol = subHeadCol_(sh, 'ID') || 1, col = subHeadCol_(sh, LEDGER_SUB_COL), n = sh.getLastRow() - 1;
+  if (col && n > 0) {
+    var ids = sh.getRange(2, idCol, n, 1).getValues(), vals = sh.getRange(2, col, n, 1).getValues();
+    for (var i = 0; i < n; i++) {
+      var v = String(vals[i][0] == null ? '' : vals[i][0]).trim();
+      if (v && ids[i][0] !== '') subs[String(ids[i][0])] = v;
+    }
+  }
+  return { subcats: subcats, subs: subs };
+}
+
+/** 明細 1 件の副カテゴリを書く（空なら消す） */
+function subSet_(id, sub) {
+  var key = String(id == null ? '' : id);
+  if (!key) throw new Error('明細の ID がありません');
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var sh = subLedger_();
+    var col = subHeadCol_(sh, LEDGER_SUB_COL);
+    if (!col) {
+      col = sh.getLastColumn() + 1;
+      sh.getRange(1, col).setValue(LEDGER_SUB_COL).setFontWeight('bold');
+    }
+    var idCol = subHeadCol_(sh, 'ID') || 1, n = sh.getLastRow() - 1;
+    var ids = n > 0 ? sh.getRange(2, idCol, n, 1).getValues() : [];
+    for (var i = 0; i < ids.length; i++) {
+      if (String(ids[i][0]) === key) {
+        sh.getRange(i + 2, col).setValue(planText_(String(sub == null ? '' : sub).trim()));
+        return { id: key, sub: String(sub == null ? '' : sub).trim() };
+      }
+    }
+    throw new Error('明細が見つかりません（' + key + '）');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** 明細の更新に副カテゴリが入っているとき。sub だけならここで終わり、ほかの項目もあれば api.gs に渡す */
+function subUpdate_(body) {
+  var rest = Object.keys(body).filter(function (k) { return ['action', 'id', 'sub', 'token'].indexOf(k) < 0; });
+  if (!rest.length) return planRespond_(body.token, function () { return subSet_(body.id, body.sub); });
+  try { if (planTokenOk_(body.token)) subSet_(body.id, body.sub); } catch (err) { /* 残りの更新は api.gs が処理する（失敗すればアプリが送り直す） */ }
+  return null;
+}
+
+/** 副カテゴリの一覧を書き直す（{ カテゴリ:[副カテゴリ…] }。順番どおりに並べる） */
+function subCatsSet_(map) {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('副カテゴリのデータがありません');
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var rows = [], out = {};
+    Object.keys(map).forEach(function (c) {
+      var cat = String(c).trim();
+      if (!cat) return;
+      out[cat] = [];
+      (Array.isArray(map[c]) ? map[c] : []).forEach(function (v) {
+        var s = String(v == null ? '' : v).trim();
+        if (!s || out[cat].indexOf(s) >= 0) return;
+        out[cat].push(s);
+        rows.push([planText_(cat), planText_(s)]);
+      });
+    });
+    planWrite_(planSheet_(SUB_SHEET, SUB_HEAD), SUB_HEAD, rows);
+    return { subcats: out };
+  } finally {
+    lock.releaseLock();
+  }
 }

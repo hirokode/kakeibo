@@ -139,6 +139,20 @@ main > .pane > *{max-width:100%;}
 .chiprow .chip.hid{display:none;}
 .chip.more{background:transparent;color:var(--text-3);border-style:dashed;box-shadow:none;}
 .chipwrap{position:relative;}
+/* 副カテゴリ（カテゴリの下に、少し小さいチップで出す） */
+.chip.sc{min-height:36px;padding:0 14px;font-size:13.5px;}
+.subchips:empty{display:none;}
+.dhead.lgrp{display:flex;justify-content:space-between;gap:10px;}
+.subed{margin:-2px 0 9px;padding:10px 9px;border:1px dashed var(--rule-2);border-radius:12px;}
+.subed .chips{margin-top:0;margin-bottom:9px;}
+.subed .chips:empty{display:none;}
+.subed .chip.sc::after{content:"×";margin-left:8px;color:var(--danger);font-weight:800;}
+.subed .addrow{display:flex;gap:8px;}
+.subed .addrow input{min-width:0;}
+.subed .addrow .btn{width:84px;flex:none;min-height:46px;font-size:15px;}
+.crow .nm.tg{display:flex;align-items:center;gap:6px;width:auto;height:auto;padding:6px 0;border:0;background:none;box-shadow:none;border-radius:0;text-align:left;font-family:inherit;}
+.crow .nm.tg::after{content:"";flex:none;width:7px;height:7px;margin-top:-3px;border-right:2px solid var(--text-3);border-bottom:2px solid var(--text-3);transform:rotate(45deg);transition:transform .15s;}
+.crow .nm.tg[aria-expanded="true"]::after{transform:rotate(-135deg);margin-top:3px;}
 
 /* 確認ダイアログ */
 .confirm{position:fixed;top:0;left:0;right:0;height:var(--appH,100dvh);background:var(--scrim);z-index:70;
@@ -358,7 +372,7 @@ nav button[aria-current="true"] svg{stroke-width:2;color:var(--accent);}
   <!-- 入力 -->
   <section class="pane" id="p-add">
     <div class="f"><input type="number" id="aAmt" class="big" inputmode="numeric" placeholder="0" aria-label="金額"></div>
-    <div class="f"><div class="chips" id="aCat" aria-label="カテゴリ"></div></div>
+    <div class="f"><div class="chips" id="aCat" aria-label="カテゴリ"></div><div class="chips subchips" id="aSubCat" aria-label="副カテゴリ"></div></div>
     <div class="f"><input type="text" id="aUse" placeholder="何に使った？" aria-label="用途"></div>
     <div class="f"><div class="chips" id="aMethod" aria-label="決済手段"></div></div>
     <div class="f"><input type="date" id="aDate" aria-label="日付"></div>
@@ -470,7 +484,7 @@ nav button[aria-current="true"] svg{stroke-width:2;color:var(--accent);}
       <div class="f" style="flex:1;min-width:0"><input type="date" id="mDate" aria-label="日付"></div>
       <div class="f" style="width:118px;flex:none"><input type="time" id="mTime" aria-label="時刻"></div>
     </div>
-    <div class="f"><div class="chips" id="mCat" aria-label="カテゴリ"></div></div>
+    <div class="f"><div class="chips" id="mCat" aria-label="カテゴリ"></div><div class="chips subchips" id="mSubCat" aria-label="副カテゴリ"></div></div>
     <button class="btn" id="mSave">保存</button>
     <div class="brow">
       <button class="btn sub" id="mCancel">閉じる</button>
@@ -957,7 +971,7 @@ var RANGES=[[90,'3か月'],[365,'1年'],[1095,'3年'],[0,'全期間']];
 
 var view={pane:'approve',month:monKey(new Date()),gmonth:monKey(new Date()),day:null,cat:null,
           ctype:(CFG.ctype||'pie')};
-var editId=null,addCat='外食',addMethod='現金',mCat='',drafts={};
+var editId=null,addCat='外食',addSub='',addMethod='現金',mCat='',mSub='',drafts={};
 
 /* ===== 小物 ===== */
 function $(i){return document.getElementById(i);}
@@ -973,6 +987,21 @@ function monShift(key,n){
 }
 function monLabel(key){return key.slice(0,4)+'年'+(+key.slice(5,7))+'月';}
 function cats(){return (DATA.cats&&DATA.cats.length)?DATA.cats:['外食','軽食','買い物','日用品','娯楽','交際費','食費','交通費','固定費','その他','未分類'];}
+/* 副カテゴリ（カテゴリごと。例: 交際費 › 旅費・外食・買い物・移動）。一覧はシート「副カテゴリ」、明細ごとの値は「明細」の「副カテゴリ」列。
+   読み書きは plan.gs（subget / subcats、update の sub）。まだ読み込めていないときは初期値を使う */
+var DEFAULT_SUBCATS={'交際費':['旅費','外食','買い物','移動']};
+function subcats(){return (DATA.subcats&&typeof DATA.subcats==='object')?DATA.subcats:DEFAULT_SUBCATS;}
+function subsOf(cat){var s=subcats()[cat];return Array.isArray(s)?s:[];}
+/* 副カテゴリのチップ（今の値は押した状態） */
+function subChips(cat,cur){
+  var list=subsOf(cat);
+  if(cur&&list.indexOf(cur)<0) list=list.concat([cur]);   // 一覧から消した副カテゴリも、付いている明細では出す
+  return list.map(function(v){
+    return '<button type="button" class="chip sc" data-sub="'+esc(v)+'" aria-pressed="'+(v===cur)+'">'+esc(v)+'</button>';
+  }).join('');
+}
+/* カテゴリを変えたら、そのカテゴリにない副カテゴリは外す */
+function subFor(cat,sub){return (sub&&subsOf(cat).indexOf(sub)>=0)?sub:'';}
 
 /* ===== 通信 ===== */
 function setDot(cls,txt){$('dot').className='dot '+cls;$('syncTxt').textContent=txt;}
@@ -1017,13 +1046,20 @@ function sync(silent){
   if(days>0){var from=new Date();from.setDate(from.getDate()-days);params.from=dayKey(from);}
   flush();
   var t0=Date.now();
+  /* 副カテゴリは plan.gs から別に読む（読めなければ端末の値を残す） */
+  var subP=apiGet({action:'subget'}).catch(function(){return null;});
   return apiGet(params)
-    .then(function(d){
+    .then(function(d){return subP.then(function(sg){return [d,sg];});})
+    .then(function(r){
+      var d=r[0],sg=r[1];
       var items=d.items||[];
+      var prev={};DATA.items.forEach(function(x){if(x.sub) prev[x.id]=x.sub;});
+      var subs=(sg&&sg.subs)?sg.subs:prev;
+      items.forEach(function(x){x.sub=subs[x.id]||'';});
       reconcile(items,params.from||'',t0);
-      DATA={items:items,cats:d.categories||[],at:Date.now()};
+      DATA={items:items,cats:d.categories||[],subcats:(sg&&sg.subcats)?sg.subcats:DATA.subcats,at:Date.now()};
       ls(K_CACHE,DATA);
-      catDraft=null;
+      catDraft=null;subDraft=null;
       renderAll();
       if(window.PlanApp) window.PlanApp.pull();
       /* 取り直しで「届いていなかった」と分かった追加などを送る */
@@ -1050,6 +1086,7 @@ function wire(op){var b={};for(var k in op) if(k.charAt(0)!=='_') b[k]=op[k];ret
 function applyPatch(it,p){
   if(p.category!==undefined) it.category=p.category;
   if(p.use!==undefined) it.use=p.use;
+  if(p.sub!==undefined) it.sub=p.sub;
   if(p.status!==undefined) it.status=p.status;
   if(p.date!==undefined) it.date=p.date;
   if(p.time!==undefined) it.time=p.time;
@@ -1329,15 +1366,19 @@ function itemHtml(it,withChips){
     h+='<button class="chip ok" data-ok="1">✓ 承認</button>';
     var cs=cats().filter(function(c){return c!=='未分類';});
     var open=(expanded[it.id]===true),TOP=4;
+    var sel=subPick[it.id]||it.category;
     cs.forEach(function(c,i){
-      h+='<button class="chip'+((!open&&i>=TOP)?' hid':'')+'" data-cat="'+esc(c)+'"'+
-         (c===it.category?' aria-pressed="true"':'')+'>'+esc(c)+'</button>';
+      h+='<button class="chip'+((!open&&i>=TOP&&c!==subPick[it.id])?' hid':'')+'" data-cat="'+esc(c)+'"'+
+         (c===sel?' aria-pressed="true"':'')+'>'+esc(c)+'</button>';
     });
     if(cs.length>TOP)
       h+='<button class="chip more" data-more="1">'+(open?'閉じる ▲':'ほか'+(cs.length-TOP)+'件 ▼')+'</button>';
     h+='<button class="chip ghost'+((!open)?' hid':'')+'" data-detail="1">詳しく</button>';
     h+='<button class="chip del'+((!open)?' hid':'')+'" data-del="1">削除</button>';
-    h+='</div></div>';
+    h+='</div>';
+    /* 副カテゴリのあるカテゴリを押したら、すぐには承認せず、下に副カテゴリを出す */
+    if(subPick[it.id]) h+='<div class="chiprow">'+subChips(subPick[it.id],subPick[it.id]===it.category?it.sub:'')+'</div>';
+    h+='</div>';
   }
   h+='</div>';
   return h;
@@ -1364,7 +1405,7 @@ function renderPending(){
            '<div class="slide">'+itemHtml(it,true)+'</div></div>';
   }).join('');
 }
-var drafts={},adrafts={},expanded={};
+var drafts={},adrafts={},expanded={},subPick={};
 $('pendList').addEventListener('input',function(e){
   var w=e.target.closest('.item');if(!w)return;
   if(e.target.closest('[data-r]')) drafts[w.dataset.id]=e.target.value;
@@ -1389,11 +1430,23 @@ $('pendList').addEventListener('click',function(e){
     return;
   }
   if(e.target.closest('[data-detail]')){openEdit(id);return;}
-  var c=e.target.closest('[data-cat]'),ok=e.target.closest('[data-ok]');
-  if(!c&&!ok)return;
+  var c=e.target.closest('[data-cat]'),ok=e.target.closest('[data-ok]'),sb=e.target.closest('[data-sub]');
+  if(!c&&!ok&&!sb)return;
+  if(c&&subsOf(c.dataset.cat).length){
+    /* 副カテゴリを選ぶ行を開く（同じカテゴリをもう一度押すと閉じる） */
+    if(subPick[id]===c.dataset.cat) delete subPick[id]; else subPick[id]=c.dataset.cat;
+    var sy2=MAIN().scrollTop;
+    renderPending();MAIN().scrollTop=sy2;
+    return;
+  }
   var it=findItem(id);
   var patch={status:'承認済'};
-  if(c) patch.category=c.dataset.cat;
+  var cat=c?c.dataset.cat:(subPick[id]||'');
+  if(cat) patch.category=cat;
+  var same=!cat||(it&&cat===it.category);
+  var nsub=sb?sb.dataset.sub:(same?((it&&it.sub)||''):subFor(cat,it&&it.sub));
+  if(it&&nsub!==(it.sub||'')) patch.sub=nsub;
+  delete subPick[id];
   var nm=wrap.querySelector('[data-r]');
   if(nm) patch.use=nm.value.trim();
   var am=wrap.querySelector('[data-a]');
@@ -1644,6 +1697,7 @@ function renderAddForm(){
     h+='<button class="chip" data-v="'+esc(c)+'" aria-pressed="'+(c===addCat)+'">'+esc(c)+'</button>';
   });
   $('aCat').innerHTML=h;
+  $('aSubCat').innerHTML=subChips(addCat,addSub);
   var m='';METHODS.forEach(function(x){
     m+='<button class="chip" data-v="'+esc(x)+'" aria-pressed="'+(x===addMethod)+'">'+esc(x)+'</button>';
   });
@@ -1651,7 +1705,11 @@ function renderAddForm(){
   if(!$('aDate').value) $('aDate').value=dayKey(new Date());
 }
 $('aCat').addEventListener('click',function(e){
-  var b=e.target.closest('.chip');if(!b)return;addCat=b.dataset.v;renderAddForm();
+  var b=e.target.closest('.chip');if(!b)return;addCat=b.dataset.v;addSub=subFor(addCat,addSub);renderAddForm();
+});
+$('aSubCat').addEventListener('click',function(e){
+  var b=e.target.closest('[data-sub]');if(!b)return;
+  addSub=(addSub===b.dataset.sub)?'':b.dataset.sub;renderAddForm();
 });
 $('aMethod').addEventListener('click',function(e){
   var b=e.target.closest('.chip');if(!b)return;addMethod=b.dataset.v;renderAddForm();
@@ -1667,7 +1725,7 @@ $('aSave').addEventListener('click',function(){
   var item={
     id:tmpId,date:date,time:time,
     method:addMethod,shop:use,raw:amt,amount:amt,edited:false,
-    category:addCat,payer:addMethod,note:'',status:'承認済',use:use
+    category:addCat,payer:addMethod,note:'',status:'承認済',use:use,sub:subFor(addCat,addSub)
   };
   /* 届いたか分からなくなったとき、同じ日・金額・名前の既存の明細と取り違えないよう控えておく */
   var known=DATA.items.filter(function(x){
@@ -1679,6 +1737,9 @@ $('aSave').addEventListener('click',function(){
   renderAll();toast('保存しました');
   queue({action:'add',date:date,time:time,amount:amt,category:addCat,shop:use,use:use,method:addMethod,payer:addMethod,
          _lid:tmpId,_item:JSON.parse(JSON.stringify(item)),_known:known});
+  /* 副カテゴリは追加が届いて ID が決まってから書く（plan.gs が「副カテゴリ」列に入れる） */
+  if(item.sub) queue({action:'update',id:tmpId,sub:item.sub,_date:date});
+  addSub='';renderAddForm();
 });
 
 /* ===== 明細一覧ポップアップ ===== */
@@ -1706,6 +1767,18 @@ function renderList(){
   $('lTitle').textContent=title;
   $('lSub').textContent=sub;
   $('lTotal').textContent=list.length?yen(sum(list))+'円':'';
+  var subs=(lctx.type==='cat')?subsOf(lctx.key):[];
+  if(list.length&&subs.length){
+    /* 副カテゴリのあるカテゴリは、副カテゴリごとにまとめて出す（副カテゴリなしは最後） */
+    var names=subs.slice();
+    list.forEach(function(x){if(x.sub&&names.indexOf(x.sub)<0) names.push(x.sub);});   // 一覧から消した副カテゴリ
+    var groups=names.concat(['']).map(function(g){return {name:g,items:list.filter(function(x){return (x.sub||'')===g;})};});
+    $('lList').innerHTML=groups.filter(function(g){return g.items.length;}).map(function(g){
+      return '<p class="dhead lgrp"><span>'+esc(g.name||'副カテゴリなし')+'</span><span class="num">'+yen(sum(g.items))+'円</span></p>'+
+        g.items.map(function(it){return itemHtml(it,false);}).join('');
+    }).join('');
+    return;
+  }
   $('lList').innerHTML=list.length
     ? list.map(function(it){return itemHtml(it,false);}).join('')
     : '<div class="empty">記録がありません</div>';
@@ -1742,6 +1815,8 @@ function openEdit(id){
     h+='<button class="chip" data-v="'+esc(c)+'" aria-pressed="'+(c===mCat)+'">'+esc(c)+'</button>';
   });
   $('mCat').innerHTML=h;
+  mSub=it.sub||'';
+  $('mSubCat').innerHTML=subChips(mCat,mSub);
   $('mUse').value=it.use||'';
   $('mDate').value=it.date;
   $('mTime').value=it.time;
@@ -1749,13 +1824,22 @@ function openEdit(id){
 }
 $('mCat').addEventListener('click',function(e){
   var b=e.target.closest('.chip');if(!b)return;
+  if(b.dataset.v!==mCat) mSub=subFor(b.dataset.v,mSub);
   mCat=b.dataset.v;
   $('mCat').querySelectorAll('.chip').forEach(function(x){x.setAttribute('aria-pressed',x.dataset.v===mCat?'true':'false');});
+  $('mSubCat').innerHTML=subChips(mCat,mSub);
+});
+$('mSubCat').addEventListener('click',function(e){
+  var b=e.target.closest('[data-sub]');if(!b)return;
+  mSub=(mSub===b.dataset.sub)?'':b.dataset.sub;
+  $('mSubCat').innerHTML=subChips(mCat,mSub);
 });
 $('mSave').addEventListener('click',function(){
   var it=findItem(editId);if(!it)return;
   var v=$('mAmt').value.trim();
   var patch={category:mCat,use:$('mUse').value.trim(),status:'承認済'};
+  var ns=(mCat===it.category)?mSub:subFor(mCat,mSub);
+  if(ns!==(it.sub||'')) patch.sub=ns;
   patch.amount=(v===''||Number(v)===it.raw)?'':Number(v);
   var nd=$('mDate').value,nt=$('mTime').value||it.time||'00:00';
   if(nd&&(nd!==it.date||nt!==it.time)){patch.date=nd;patch.time=nt;}
@@ -1820,21 +1904,55 @@ $('sClear').addEventListener('click',function(){
 
 /* ===== カテゴリ編集 ===== */
 var catDraft=null;
+/* 副カテゴリの下書き（カテゴリと一緒に「カテゴリを保存する」で保存）。名前を押すと、そのカテゴリの副カテゴリを開く */
+var subDraft=null,subOpen={};
 function renderCatEdit(){
   if(!catDraft) catDraft=cats().slice();
+  if(!subDraft) subDraft=JSON.parse(JSON.stringify(subcats()));
   $('catEdit').innerHTML=catDraft.map(function(c,i){
-    var fixed=(c==='未分類');
-    return '<div class="crow'+(fixed?' fixed':'')+'" data-i="'+i+'">'+
-      '<span class="sw" style="background:'+PIE[i%PIE.length]+'"></span>'+
-      '<span class="nm">'+esc(c)+'</span>'+
+    var fixed=(c==='未分類'),open=!fixed&&!!subOpen[c];
+    var nm=fixed?'<span class="nm">'+esc(c)+'</span>'
+      :'<button type="button" class="nm tg" data-subtg="1" aria-expanded="'+open+'" aria-label="'+esc(c)+'の副カテゴリ">'+esc(c)+'</button>';
+    var h='<div class="crow'+(fixed?' fixed':'')+'" data-i="'+i+'">'+
+      '<span class="sw" style="background:'+PIE[i%PIE.length]+'"></span>'+nm+
       '<button data-up="1"'+(i===0?' disabled':'')+' aria-label="上へ">↑</button>'+
       '<button data-down="1"'+(i===catDraft.length-1?' disabled':'')+' aria-label="下へ">↓</button>'+
       '<button class="x" data-x="1"'+(fixed?' disabled':'')+' aria-label="削除">×</button></div>';
+    if(open){
+      var list=subDraft[c]||[];
+      h+='<div class="subed" data-cat="'+esc(c)+'">'+
+        '<div class="chips">'+list.map(function(v,j){
+          return '<button type="button" class="chip sc" data-subx="'+j+'" aria-label="'+esc(v)+'を消す">'+esc(v)+'</button>';
+        }).join('')+'</div>'+
+        '<div class="addrow"><input type="text" data-subnew="1" placeholder="副カテゴリ" aria-label="'+esc(c)+'に足す副カテゴリ" enterkeyhint="done">'+
+        '<button type="button" class="btn" data-subadd="1">追加</button></div></div>';
+    }
+    return h;
   }).join('');
 }
+function addSubDraft(box){
+  var cat=box.dataset.cat,inp=box.querySelector('[data-subnew]'),v=inp.value.trim();
+  if(!v){toast('副カテゴリ名を入力してください');return;}
+  var list=subDraft[cat]=subDraft[cat]||[];
+  if(list.indexOf(v)!==-1){toast('同じ名前があります');return;}
+  list.push(v);
+  renderCatEdit();
+  var again=$('catEdit').querySelector('.subed [data-subnew]');if(again) try{again.focus();}catch(err){}
+}
+$('catEdit').addEventListener('keydown',function(e){
+  if(e.key==='Enter'&&e.target.closest('[data-subnew]')){e.preventDefault();addSubDraft(e.target.closest('.subed'));}
+});
 $('catEdit').addEventListener('click',function(e){
+  var box=e.target.closest('.subed');
+  if(box){
+    var cat=box.dataset.cat,x=e.target.closest('[data-subx]');
+    if(x){(subDraft[cat]||[]).splice(+x.dataset.subx,1);renderCatEdit();}
+    else if(e.target.closest('[data-subadd]')) addSubDraft(box);
+    return;
+  }
   var row=e.target.closest('.crow');if(!row)return;
   var i=+row.dataset.i,t;
+  if(e.target.closest('[data-subtg]')){var cn=catDraft[i];subOpen[cn]=!subOpen[cn];renderCatEdit();return;}
   if(e.target.closest('[data-up]')&&i>0){
     t=catDraft[i-1];catDraft[i-1]=catDraft[i];catDraft[i]=t;
   }else if(e.target.closest('[data-down]')&&i<catDraft.length-1){
@@ -1862,13 +1980,19 @@ $('addCatBtn').addEventListener('click',function(){
 });
 $('saveCats').addEventListener('click',function(){
   var list=catDraft.slice();
+  var sc={};list.forEach(function(c){if(subDraft&&subDraft[c]&&subDraft[c].length) sc[c]=subDraft[c].slice();});
   apiPost({action:'setcats',cats:list})
     .then(function(d){
       DATA.cats=d.categories||list;ls(K_CACHE,DATA);
       catDraft=DATA.cats.slice();
+      return apiPost({action:'subcats',subcats:sc});
+    })
+    .then(function(d){
+      DATA.subcats=(d&&d.subcats)?d.subcats:sc;ls(K_CACHE,DATA);
+      subDraft=null;
       renderAll();toast('カテゴリを保存しました');
     })
-    .catch(function(e){toast('保存できません：'+e.message);});
+    .catch(function(e){renderAll();toast('保存できません：'+e.message);});
 });
 
 /* ===== まとめて描画 ===== */

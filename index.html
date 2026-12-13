@@ -139,8 +139,15 @@ main > .pane > *{max-width:100%;}
 .chiprow .chip.hid{display:none;}
 .chip.more{background:transparent;color:var(--text-3);border-style:dashed;box-shadow:none;}
 .chipwrap{position:relative;}
-/* 副カテゴリ（カテゴリの下に、少し小さいチップで出す） */
-.chip.sc{min-height:36px;padding:0 14px;font-size:13.5px;}
+/* 副カテゴリ（カテゴリの下に、少し小さいチップで出す）。カテゴリ（白・押すと黒）と分かるよう、淡い緑の面にする。
+   副カテゴリを選ぶ間は、押したカテゴリ以外を薄くする */
+.chip.sc{min-height:36px;padding:0 14px;font-size:13.5px;
+  background:linear-gradient(180deg,#f4faf7,#e8f3ee);border-color:#b9d6c8;color:#245a45;}
+.chip.sc:active{background:#dcece4;}
+.chip.sc[aria-pressed="true"]{background:var(--btn-accent-face);border-color:#275c47;color:var(--accent-ink);box-shadow:var(--btn-press);}
+.chip[data-cat],.chips .chip{transition:opacity .15s;}
+.chiprow.has-sub .chip[data-cat]:not([aria-pressed="true"]),
+.chips.has-sub .chip:not([aria-pressed="true"]){opacity:.42;}
 .subchips:empty{display:none;}
 .dhead.lgrp{display:flex;justify-content:space-between;gap:10px;}
 .subed{margin:-2px 0 9px;padding:10px 9px;border:1px dashed var(--rule-2);border-radius:12px;}
@@ -1362,7 +1369,7 @@ function itemHtml(it,withChips){
   if(withChips){
     var dv=(drafts[it.id]!==undefined)?drafts[it.id]:(it.use||'');
     h+='<input type="text" class="rename" data-r="1" placeholder="名前を付ける" value="'+esc(dv)+'">';
-    h+='<div class="chipwrap"><div class="chiprow">';
+    h+='<div class="chipwrap"><div class="chiprow'+(subPick[it.id]?' has-sub':'')+'">';
     h+='<button class="chip ok" data-ok="1">✓ 承認</button>';
     var cs=cats().filter(function(c){return c!=='未分類';});
     var open=(expanded[it.id]===true),TOP=4;
@@ -1697,6 +1704,7 @@ function renderAddForm(){
     h+='<button class="chip" data-v="'+esc(c)+'" aria-pressed="'+(c===addCat)+'">'+esc(c)+'</button>';
   });
   $('aCat').innerHTML=h;
+  $('aCat').classList.toggle('has-sub',subsOf(addCat).length>0);
   $('aSubCat').innerHTML=subChips(addCat,addSub);
   var m='';METHODS.forEach(function(x){
     m+='<button class="chip" data-v="'+esc(x)+'" aria-pressed="'+(x===addMethod)+'">'+esc(x)+'</button>';
@@ -1816,6 +1824,7 @@ function openEdit(id){
   });
   $('mCat').innerHTML=h;
   mSub=it.sub||'';
+  $('mCat').classList.toggle('has-sub',subsOf(mCat).length>0);
   $('mSubCat').innerHTML=subChips(mCat,mSub);
   $('mUse').value=it.use||'';
   $('mDate').value=it.date;
@@ -1827,6 +1836,7 @@ $('mCat').addEventListener('click',function(e){
   if(b.dataset.v!==mCat) mSub=subFor(b.dataset.v,mSub);
   mCat=b.dataset.v;
   $('mCat').querySelectorAll('.chip').forEach(function(x){x.setAttribute('aria-pressed',x.dataset.v===mCat?'true':'false');});
+  $('mCat').classList.toggle('has-sub',subsOf(mCat).length>0);
   $('mSubCat').innerHTML=subChips(mCat,mSub);
 });
 $('mSubCat').addEventListener('click',function(e){

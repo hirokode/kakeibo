@@ -662,6 +662,12 @@ input.er-n:focus { outline: none; border-bottom-color: var(--tone); }
 .er.left b { flex: none; width: 140px; padding-right: 16px; text-align: right; font-size: 16px; }
 .er.left.neg b { color: var(--danger); }
 .er[hidden] { display: none; }
+/* 貯金の欄の別枠（仮生活費から回す分）。残りの貯金の内訳とは実線で分ける */
+.er.linked-row { color: inherit; text-decoration: none; }
+.er.linked-row b { flex: none; width: 140px; padding-right: 16px; text-align: right; font-size: 16px; font-weight: 650; }
+.er.linked-row:active { background: color-mix(in srgb, var(--tone) 10%, transparent); }
+.linked + .er, .linked + .er-add { border-top: 1px solid var(--div); }
+@media (max-width: 370px) { .er.linked-row b { width: 124px; } }
 .er-add { position: relative; display: flex; width: 100%; align-items: center; justify-content: center; min-height: 48px; border: 0; border-top: 1px dashed var(--div); background: transparent; color: var(--tone); font: inherit; font-size: 22px; font-weight: 700; cursor: pointer; }
 .er-add select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; font-size: 16px; }
 .er-add:active { background: color-mix(in srgb, var(--tone) 10%, transparent); }
@@ -777,6 +783,7 @@ a.leg-row:active { background: var(--surface-2); }
 .amt-wrap.is-neg::before { content: "−¥"; color: var(--tone-save); font-weight: 700; }
 .amt-wrap.is-neg input { padding-left: 34px; color: var(--tone-save); }
 .neg-btn { flex: none; font-size: 20px; font-weight: 800; }
+.save-btn { width: auto; padding: 0 12px; font-size: 14px; }
 .neg-btn[aria-pressed="true"] { background: var(--btn-accent-face) !important; box-shadow: var(--btn-accent-raise) !important; color: var(--accent-ink) !important; border-color: #275c47 !important; }
 .auto-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 48px; margin-bottom: 10px; padding: 8px 16px; border: 1px dashed var(--rule-2); border-radius: 14px; color: var(--text-2); font-weight: 700; text-decoration: none; }
 .auto-row b { color: var(--text); font-size: 16px; }
@@ -2259,6 +2266,8 @@ function normalizeData(raw) {
         for (const [f, def] of Object.entries(ITEM_FIELDS[kind])) {
           item[f] = typeof def === 'number' ? (kind === 'living' ? toSignedAmount(it[f]) : toAmount(it[f])) : (it[f] == null ? '' : String(it[f]));
         }
+        // 仮生活費の項目で、貯金の欄にも別枠で入れるもの（固定NISA など）
+        if (kind === 'living' && it.toSavings === true) item.toSavings = true;
         item.updatedAt = str(it.updatedAt) || nowISO();
         return item;
       });
@@ -2302,6 +2311,8 @@ const sumSigned = (items) => items.reduce((s, it) => s + (it.enabled ? toSignedA
  *   支出     ＝ 手取り − 生活費 − 貯金
  *   変動費   ＝ 支出 − 固定費
  *   生活費・貯金・変動費は、項目に分けていない分を「未配分」（分けすぎは「超過」）で出す
+ *   仮生活費のうち「貯金」にした項目（固定NISA など）は、貯金の欄にも別枠で入れる。
+ *   支出は上の式のまま（仮生活費から出すので、残りの配分は減らさない）。グラフと貯蓄率では、その分を生活費から貯金へ移して数える
  */
 function calcPlanFull(p) {
   const c = calcPlan(p, cats().savingsType);
@@ -2321,7 +2332,19 @@ function calcPlanFull(p) {
   c.variableIsTotal = false;
   c.variableLeft = c.variable - c.variableItems;
   c.savingsLeft = c.savings - c.savingsItems;
+  // 仮生活費から貯金に回す分（別枠）。生活費の欄はそのまま、貯金の欄とグラフでは貯金に数える
+  c.livingTotal = c.living;
+  c.livingSaveItems = c.livingOn ? livingSaveItems(p) : [];
+  c.livingSave = Math.min(c.living, c.livingSaveItems.reduce((s, it) => s + Math.max(0, toSignedAmount(it.amount)), 0));
+  c.savingsPool = c.savings;
+  c.living -= c.livingSave;
+  c.savings += c.livingSave;
   return finishTotals(c, p);
+}
+
+/** 仮生活費の項目のうち、貯金にも入れるもの（有効なものだけ） */
+function livingSaveItems(p) {
+  return (p.living || []).filter((it) => it.enabled && it.toSavings);
 }
 
 function calcPlanWithActual(p) {
@@ -2593,7 +2616,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#moda
  * 画面: ホーム
  * ===================================================================== */
 const SERIES = [
-  { key: 'living', label: '生活費', color: 'var(--series-living)', tab: 'living' },
+  { key: 'living', label: '仮生活費', color: 'var(--series-living)', tab: 'living' },
   { key: 'fixed', label: '固定費', color: 'var(--series-fixed)', tab: 'fixed' },
   { key: 'variable', label: '変動費', color: 'var(--series-variable)', tab: 'variable' },
   { key: 'savings', label: '貯金', color: 'var(--series-savings)', tab: 'savings' },
@@ -2757,7 +2780,7 @@ function monthTrendHTML() {
   const H = 140;
   const seg = (v, color) => (v > 0 ? `<i style="height:${Math.max(2, (v / max) * H)}px;background:${color}"></i>` : '');
   const cols = data.map(({ m, c }) => {
-    const label = `${monthLabel(m)}: 手取り ${yen(c.income)}、生活費 ${yen(c.living)}、固定費 ${yen(c.fixed)}、変動費 ${yen(c.variable)}、貯金 ${yen(c.savings)}`;
+    const label = `${monthLabel(m)}: 手取り ${yen(c.income)}、仮生活費 ${yen(c.living)}、固定費 ${yen(c.fixed)}、変動費 ${yen(c.variable)}、貯金 ${yen(c.savings)}`;
     return `
       <button type="button" class="mcol ${m === state.month ? 'cur' : ''}" data-month="${m}" title="${esc(label)}" aria-label="${esc(label)}">
         <span class="mplot" style="height:${H}px">
@@ -2771,7 +2794,7 @@ function monthTrendHTML() {
     <div class="card">
       <div class="chart-title">月ごと</div>
       <div class="trend-legend">
-        ${data.some(({ c }) => c.living) ? '<span><span class="swatch" style="background:var(--series-living)"></span>生活費</span>' : ''}
+        ${data.some(({ c }) => c.living) ? '<span><span class="swatch" style="background:var(--series-living)"></span>仮生活費</span>' : ''}
         <span><span class="swatch" style="background:var(--series-fixed)"></span>固定費</span>
         <span><span class="swatch" style="background:var(--series-variable)"></span>変動費</span>
         <span><span class="swatch" style="background:var(--series-savings)"></span>貯金</span>
@@ -2811,9 +2834,9 @@ function renderHome() {
 
     <section class="grp tone-living">
       <div class="grp-card">
-        ${bucketHTML('living', '生活費', minusYen(c.livingTarget), { off: !c.livingOn, sw, body: `
+        ${bucketHTML('living', '仮生活費', minusYen(c.livingTarget), { off: !c.livingOn, sw, body: `
           ${(p.living || []).map((it) => editRowHTML('living', it)).join('')}
-          ${addRowHTML('living', '生活費')}
+          ${addRowHTML('living', '仮生活費')}
           ${leftRowHTML('living', c.livingLeft)}` })}
       </div>
     </section>
@@ -2834,6 +2857,7 @@ function renderHome() {
     <section class="grp tone-save">
       <div class="grp-card">
         ${bucketHTML('savings', '貯金', yen(c.savings), { body: `
+          ${linkedSaveRowsHTML(c)}
           ${p.savings.map((it) => editRowHTML('savings', it)).join('')}
           ${addRowHTML('savings', '貯金')}
           ${leftRowHTML('savings', c.savingsLeft)}` })}
@@ -2902,6 +2926,15 @@ function leftRowHTML(kind, v) {
   return `<div class="er left ${v < 0 ? 'neg' : ''}" data-left="${kind}" ${v ? '' : 'hidden'}><span class="er-n">${autoTitle(v)}</span><b class="num">${yen(Math.abs(v))}</b></div>`;
 }
 
+/** 貯金の欄の別枠: 仮生活費から貯金に回す項目（固定NISA など）。ここでは直せず、押すと仮生活費の入力へ */
+function linkedSaveRowsHTML(c) {
+  if (!c.livingSaveItems.length) return '';
+  return `<div class="linked">${c.livingSaveItems.map((it) => `
+    <a class="er linked-row" href="#plan/input/living/${esc(it.id)}" data-linked="${esc(it.id)}">
+      <span class="er-n">${esc(it.name || '（無題）')}</span><b class="num">${yen(Math.max(0, toSignedAmount(it.amount)))}</b>
+    </a>`).join('')}</div>`;
+}
+
 /** 入力中は描き直さず、合計の数字だけ直す */
 function refreshHomeNumbers() {
   const root = $('#view-home');
@@ -2923,6 +2956,13 @@ function refreshHomeNumbers() {
     el.classList.toggle('neg', v < 0);
     el.querySelector('.er-n').textContent = autoTitle(v);
     el.querySelector('b').textContent = yen(Math.abs(v));
+  }
+  // 仮生活費の中で直した名前・金額を、貯金の欄の別枠にも反映する
+  for (const it of c.livingSaveItems) {
+    const el = root.querySelector(`[data-linked="${CSS.escape(it.id)}"]`);
+    if (!el) continue;
+    el.querySelector('.er-n').textContent = it.name || '（無題）';
+    el.querySelector('b').textContent = yen(Math.max(0, toSignedAmount(it.amount)));
   }
   const out = root.querySelector('[data-sp-out]');
   if (out) out.innerHTML = surplusSplitHTML(c.surplus);
@@ -3096,7 +3136,7 @@ function setupHomeEvents() {
  * ===================================================================== */
 const PANES = {
   income:   { step: 1, short: '収入', title: '収入見積', note: 'この月に入ってくる見込みの金額。', add: '収入を追加' },
-  living:   { step: 2, short: '生活費', title: '生活費', note: '一人暮らしの生活費の見込み。差し引く項目は − を押す。', add: '生活費を追加' },
+  living:   { step: 2, short: '仮生活費', title: '仮生活費', note: '実家にいる間に先取りする生活費。差し引く項目は −、貯金に回す分は「貯金」を押す。', add: '仮生活費を追加' },
   fixed:    { step: 3, short: '固定費', title: '固定費', note: '家賃・通信・サブスクなど、毎月ほぼ決まっている支出。', add: '固定費を追加' },
   savings:  { step: 4, short: '貯金', title: '貯金・投資計画', note: '先に確保する貯金・投資の金額。', add: '貯金・投資を追加' },
   variable: { step: 5, short: '変動費', title: '変動費予算', note: '使い方で変わる支出の月予算。週・1日あたりの目安を自動計算します。', add: '変動費を追加' },
@@ -3149,7 +3189,7 @@ function itemHTML(kind, item, c) {
     body = `
       <div class="row">${sw}<input class="grow fade" data-f="name" value="${esc(item.name)}" placeholder="項目（例: 家賃）" aria-label="項目" autocomplete="off">
         <div class="amt-wrap fade ${neg ? 'is-neg' : ''}"><input data-f="amount" inputmode="numeric" autocomplete="off" enterkeyhint="done" value="${fmtInputAmount(Math.abs(a))}" placeholder="0" aria-label="金額"></div></div>
-      <div class="row"><button type="button" class="icon-btn neg-btn fade" data-act="neg" aria-pressed="${neg}" aria-label="差し引く項目にする" title="差し引く">−</button>${memo}${del}</div>`;
+      <div class="row"><button type="button" class="icon-btn neg-btn fade" data-act="neg" aria-pressed="${neg}" aria-label="差し引く項目にする" title="差し引く">−</button><button type="button" class="icon-btn neg-btn save-btn fade" data-act="tosave" aria-pressed="${!!item.toSavings}" aria-label="貯金の欄にも入れる" title="貯金の欄にも入れる">貯金</button>${memo}${del}</div>`;
   } else if (kind === 'fixed') {
     body = `
       <div class="row">${sw}<input class="grow fade" data-f="name" value="${esc(item.name)}" placeholder="項目（例: 家賃）" aria-label="項目" autocomplete="off">${amt}</div>
@@ -3184,7 +3224,7 @@ function renderInputTabs(c) {
 }
 
 /** 入力画面の上: そのタブの合計（アプリが決めた額） */
-const MINI = { living: ['生活費', 'living'], fixed: ['支出', 'spend'], savings: ['貯金', 'savings'], variable: ['変動費', 'variable'] };
+const MINI = { living: ['仮生活費', 'livingTotal'], fixed: ['支出', 'spend'], savings: ['貯金', 'savings'], variable: ['変動費', 'variable'] };
 function renderMiniSummary(c) {
   const el = $('#mini-summary');
   const [k, key] = MINI[state.tab] || MINI.living;
@@ -3218,11 +3258,16 @@ function autoRowHTML(kind, c) {
 }
 
 
+/** 貯金タブの上: 仮生活費から貯金に回す分（ここでは直せない。押すと仮生活費の入力へ） */
+function linkedSavePaneHTML(c) {
+  return c.livingSaveItems.map((it) => `<a class="auto-row linked-auto" href="#plan/input/living/${esc(it.id)}"><span>${esc(it.name || '（無題）')}</span><b class="num">${yen(Math.max(0, toSignedAmount(it.amount)))}</b></a>`).join('');
+}
+
 /** 生活費の上のスイッチ（仮生活費を手取りから引くか） */
 function livingSwitchHTML(p) {
   return `
     <div class="item living-sw">
-      <div class="row"><span class="grow vt-label">仮生活費</span>
+      <div class="row"><span class="grow vt-label">手取りから引く</span>
         <label class="sw"><input type="checkbox" data-plan-f="livingEnabled" ${p.livingEnabled !== false ? 'checked' : ''} aria-label="仮生活費（手取りから引く）"><span></span></label></div>
     </div>`;
 }
@@ -3273,6 +3318,7 @@ function renderInputPane() {
     ${modeSwitch}
     <p class="pane-note">${cfg.note}スイッチを切ると、消さずに集計から外せます。</p>
     ${kind === 'living' ? livingSwitchHTML(p) : ''}
+    ${kind === 'savings' ? linkedSavePaneHTML(c) : ''}
     <div class="items" id="items">
       ${items.length ? (kind === 'variable' ? sortByCategoryOrder(items, cats().variable) : items).map((it) => itemHTML(kind, it, c)).join('') : '<div class="empty">まだ項目がありません</div>'}
     </div>
@@ -3438,6 +3484,14 @@ function setupInputEvents() {
       commit({ immediate: true });
       renderInputPane();
       toast(`${missing.length}件追加しました`);
+    } else if (btn.dataset.act === 'tosave') {
+      const hit = findItem(btn);
+      if (!hit) return;
+      if (hit.item.toSavings) delete hit.item.toSavings; else hit.item.toSavings = true;
+      btn.setAttribute('aria-pressed', String(!!hit.item.toSavings));
+      touchItem(hit.item);
+      commit();
+      refreshInputTotals();
     } else if (btn.dataset.act === 'neg') {
       const hit = findItem(btn);
       if (!hit) return;
@@ -3570,7 +3624,7 @@ function baselineRowsHTML() {
   const row = (key, label) => `
     <label class="base-row ${v[key] < 0 ? 'neg' : ''}"><span>${label}</span>
       <span class="amt-wrap"><input data-baseline="${key}" inputmode="numeric" autocomplete="off" enterkeyhint="done" value="${fmtInputAmount(Math.abs(v[key]))}" placeholder="0" aria-label="${label}"></span></label>`;
-  return row('income', '基準の手取り') + row('living', '生活費') + row('spend', '支出') + row('savings', '貯金');
+  return row('income', '基準の手取り') + row('living', '仮生活費') + row('spend', '支出') + row('savings', '貯金');
 }
 
 function renderSyncNote() {

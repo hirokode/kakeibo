@@ -269,7 +269,20 @@ input::placeholder{color:var(--text-3);font-weight:600;opacity:.8;}
 /* 立替: 請求額はそのまま残し、自分の分を別に入れる。印・ボタン・自分の分の欄は琥珀色でそろえる */
 .tmark{display:inline-flex;align-items:center;flex:none;height:22px;padding:0 8px;border-radius:999px;
   background:var(--warn-bg);border:1px solid var(--warn-border);color:var(--warn);font-size:12px;font-weight:800;}
-.chip.tg[aria-pressed="true"]{background:var(--warn-bg);border-color:var(--warn);color:var(--warn);box-shadow:var(--btn-press);}
+/* 立替のスイッチ（カテゴリのチップとは別の形）。入れると琥珀色 */
+.tsw{display:inline-flex;align-items:center;gap:8px;flex:none;min-height:44px;padding:0 2px;cursor:pointer;
+  font-size:14px;font-weight:800;color:var(--text-2);-webkit-user-select:none;user-select:none;}
+.tsw input{-webkit-appearance:none;appearance:none;position:relative;flex:none;width:46px;height:28px;min-height:0;margin:0;padding:0;
+  border:0;border-radius:999px;background:#d9dfdc;box-shadow:inset 0 1px 2px rgba(0,0,0,.12);cursor:pointer;transition:background .15s;}
+.tsw input::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;
+  box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s;}
+.tsw input:checked{background:#b8892b;}
+.tsw input:checked::after{transform:translateX(18px);}
+.tsw input:focus-visible{outline:2px solid var(--warn);outline-offset:2px;}
+.tsw:has(input:checked) span{color:var(--warn);}
+.nrow{display:flex;align-items:center;gap:10px;margin-top:10px;}
+.nrow input.rename{flex:1;min-width:0;margin-top:0;}
+@media (prefers-reduced-motion:reduce){.tsw input,.tsw input::after{transition:none;}}
 label.tate{display:flex;align-items:center;gap:10px;margin-top:10px;min-height:46px;padding:0 14px;
   border:1px solid var(--warn-border);border-radius:12px;background:var(--warn-bg);cursor:text;}
 label.tate:focus-within{border-color:var(--warn);}
@@ -396,7 +409,7 @@ nav button[aria-current="true"] svg{stroke-width:2;color:var(--accent);}
 
   <!-- 入力 -->
   <section class="pane" id="p-add">
-    <div class="f mamt"><input type="number" id="aAmt" class="big" inputmode="numeric" placeholder="0" aria-label="金額"><button type="button" class="chip tg" id="aTate" aria-pressed="false">立替</button></div>
+    <div class="f mamt"><input type="number" id="aAmt" class="big" inputmode="numeric" placeholder="0" aria-label="金額"><label class="tsw"><span>立替</span><input type="checkbox" role="switch" aria-label="立替" id="aTate"></label></div>
     <div class="f" id="aTateRow" hidden><label class="tate"><span>自分の分</span><input type="number" id="aMine" inputmode="numeric" placeholder="0" aria-label="自分の分"></label></div>
     <div class="f"><div class="chips" id="aCat" aria-label="カテゴリ"></div><div class="chips subchips" id="aSubCat" aria-label="副カテゴリ"></div></div>
     <div class="f"><input type="text" id="aUse" placeholder="何に使った？" aria-label="用途"></div>
@@ -504,7 +517,7 @@ nav button[aria-current="true"] svg{stroke-width:2;color:var(--accent);}
     <div class="shead"><h3 id="mShop">明細</h3></div>
     <div class="sub" id="mSub" hidden></div>
     <div class="f"><input type="text" id="mUse" placeholder="名前を付ける" aria-label="名前"></div>
-    <div class="f mamt"><input type="number" id="mAmt" class="big" inputmode="numeric" aria-label="金額"><button type="button" class="chip tg" id="mTate" aria-pressed="false">立替</button></div>
+    <div class="f mamt"><input type="number" id="mAmt" class="big" inputmode="numeric" aria-label="金額"><label class="tsw"><span>立替</span><input type="checkbox" role="switch" aria-label="立替" id="mTate"></label></div>
     <div class="f" id="mTateRow" hidden><label class="tate"><span>自分の分</span><input type="number" id="mMine" inputmode="numeric" placeholder="0" aria-label="自分の分"></label></div>
     <div id="mRawWrap" class="note" hidden></div>
     <div style="display:flex;gap:8px">
@@ -1395,14 +1408,14 @@ function itemHtml(it,withChips){
   if(it.note&&it.note.indexOf('★')===0) h+='<span class="flag">重複かもしれません</span>';
   if(withChips){
     var dv=(drafts[it.id]!==undefined)?drafts[it.id]:(it.use||'');
-    h+='<input type="text" class="rename" data-r="1" placeholder="名前を付ける" value="'+esc(dv)+'">';
+    h+='<div class="nrow"><input type="text" class="rename" data-r="1" placeholder="名前を付ける" value="'+esc(dv)+'">'+
+       '<label class="tsw"><span>立替</span><input type="checkbox" role="switch" data-tate="1" aria-label="立替"'+(tate?' checked':'')+'></label></div>';
     if(tate){
       var tv=(tdrafts[it.id]!==undefined)?tdrafts[it.id]:(isTate(it)?it.amount:'');
       h+='<label class="tate"><span>自分の分</span><input type="number" data-t="1" inputmode="numeric" pattern="[0-9]*" placeholder="0" aria-label="自分の分" value="'+esc(tv)+'"></label>';
     }
     h+='<div class="chipwrap"><div class="chiprow'+(subPick[it.id]?' has-sub':'')+'">';
     h+='<button class="chip ok" data-ok="1">✓ 承認</button>';
-    h+='<button class="chip tg" data-tate="1" aria-pressed="'+tate+'">立替</button>';
     var cs=cats().filter(function(c){return c!=='未分類';});
     var open=(expanded[it.id]===true),TOP=4;
     var sel=subPick[it.id]||it.category;
@@ -1455,6 +1468,16 @@ $('pendList').addEventListener('input',function(e){
     if(it) e.target.classList.toggle('chg',Number(e.target.value)!==Number(it.raw));
   }
 });
+/* 立替のスイッチ。入れると自分の分の欄を出してそこへ、切ると請求額に戻す */
+$('pendList').addEventListener('change',function(e){
+  var t=e.target.closest('[data-tate]');if(!t)return;
+  var w=t.closest('.item');if(!w)return;
+  var id=w.dataset.id,on=t.checked;
+  tateOn[id]=on;delete tdrafts[id];delete adrafts[id];
+  var sy3=MAIN().scrollTop;
+  renderPending();MAIN().scrollTop=sy3;
+  if(on){var ti=document.querySelector('#pendList .item[data-id="'+CSS.escape(id)+'"] [data-t]');if(ti) try{ti.focus({preventScroll:true});}catch(err){}}
+});
 $('pendList').addEventListener('click',function(e){
   if(e.target.closest('[data-del]')){
     var sw=e.target.closest('.swipe');
@@ -1470,15 +1493,6 @@ $('pendList').addEventListener('click',function(e){
     return;
   }
   if(e.target.closest('[data-detail]')){openEdit(id);return;}
-  if(e.target.closest('[data-tate]')){
-    /* 立替の切り替え。入れると自分の分の欄を出してそこへ、外すと請求額に戻す */
-    var on=!((tateOn[id]!==undefined)?tateOn[id]:isTate(findItem(id)));
-    tateOn[id]=on;delete tdrafts[id];delete adrafts[id];
-    var sy3=MAIN().scrollTop;
-    renderPending();MAIN().scrollTop=sy3;
-    if(on){var ti=document.querySelector('#pendList .item[data-id="'+CSS.escape(id)+'"] [data-t]');if(ti) try{ti.focus({preventScroll:true});}catch(err){}}
-    return;
-  }
   var c=e.target.closest('[data-cat]'),ok=e.target.closest('[data-ok]'),sb=e.target.closest('[data-sub]');
   if(!c&&!ok&&!sb)return;
   if(c&&subsOf(c.dataset.cat).length){
@@ -1769,12 +1783,12 @@ $('aMethod').addEventListener('click',function(e){
   var b=e.target.closest('.chip');if(!b)return;addMethod=b.dataset.v;renderAddForm();
 });
 function setAddTate(on){
-  $('aTate').setAttribute('aria-pressed',String(on));
+  $('aTate').checked=on;
   $('aTateRow').hidden=!on;
   if(!on) $('aMine').value='';
 }
-$('aTate').addEventListener('click',function(){
-  var on=$('aTate').getAttribute('aria-pressed')!=='true';
+$('aTate').addEventListener('change',function(){
+  var on=$('aTate').checked;
   setAddTate(on);
   if(on) try{$('aMine').focus();}catch(err){}
 });
@@ -1782,7 +1796,7 @@ $('aSave').addEventListener('click',function(){
   var amt=Number($('aAmt').value);
   if(!amt||amt<=0){toast('金額を入力してください');return;}
   /* 立替: 金額は請求額として残し、自分の分を確定金額に入れる（追加が届いて ID が決まってから送る） */
-  var mv=($('aTate').getAttribute('aria-pressed')==='true')?$('aMine').value.trim():'';
+  var mv=$('aTate').checked?$('aMine').value.trim():'';
   var mine=(mv!==''&&Number(mv)>=0&&Number(mv)!==amt)?Number(mv):null;
   var use=$('aUse').value.trim();
   var date=$('aDate').value||dayKey(new Date());
@@ -1910,21 +1924,21 @@ $('mSubCat').addEventListener('click',function(e){
 });
 /* 立替中は、上の金額を請求額のまま（直せない）にして、自分の分を下の欄で入れる */
 function setEditTate(on,it){
-  $('mTate').setAttribute('aria-pressed',String(on));
+  $('mTate').checked=on;
   $('mTateRow').hidden=!on;
   $('mAmt').readOnly=on;
   $('mAmt').value=on?it.raw:(isTate(it)?it.raw:it.amount);
   $('mMine').value=(on&&isTate(it))?it.amount:'';
 }
-$('mTate').addEventListener('click',function(){
+$('mTate').addEventListener('change',function(){
   var it=findItem(editId);if(!it)return;
-  var on=$('mTate').getAttribute('aria-pressed')!=='true';
+  var on=$('mTate').checked;
   setEditTate(on,it);
   if(on) try{$('mMine').focus();}catch(err){}
 });
 $('mSave').addEventListener('click',function(){
   var it=findItem(editId);if(!it)return;
-  var v=($('mTate').getAttribute('aria-pressed')==='true')?$('mMine').value.trim():$('mAmt').value.trim();
+  var v=$('mTate').checked?$('mMine').value.trim():$('mAmt').value.trim();
   var patch={category:mCat,use:$('mUse').value.trim(),status:'承認済'};
   var ns=(mCat===it.category)?mSub:subFor(mCat,mSub);
   if(ns!==(it.sub||'')) patch.sub=ns;
